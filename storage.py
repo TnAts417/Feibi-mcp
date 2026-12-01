@@ -27,6 +27,10 @@ def database():
         db.execute("CREATE TABLE IF NOT EXISTS target_scans (id TEXT PRIMARY KEY, created INTEGER, state TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS target_hits (scan_id TEXT, store_id INTEGER, quote TEXT, PRIMARY KEY(scan_id,store_id))")
         db.execute("CREATE TABLE IF NOT EXISTS target_alerts (day TEXT,store_id INTEGER,PRIMARY KEY(day,store_id))")
+        db.execute("""CREATE TABLE IF NOT EXISTS check_runs (
+            id TEXT PRIMARY KEY, started TEXT, source TEXT, discovered INTEGER, failed INTEGER DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS check_results (
+            run TEXT, store_id INTEGER, result TEXT, PRIMARY KEY(run,store_id))""")
         yield db
 
 

@@ -57,3 +57,17 @@ def rows(payload):
     if not isinstance(payload, dict) or payload.get("code") != 0 or not isinstance(payload.get("data"), list):
         raise ValueError("瑞幸未返回有效查询列表")
     return payload["data"]
+
+
+def pickup_access(name, tags=()):
+    """从官方标签及门店名称提取取餐线索，未发现限制不代表保证可进入。"""
+    evidence = []
+    if isinstance(tags, str):
+        tags = [tags]
+    for source, value in [("官方标签", str(t)) for t in tags or []] + [("门店名", name)]:
+        if any(term in value for term in ("内部店", "仅供内部", "仅限内部", "仅限员工", "内部专享")):
+            return dict(pickup_access="明确限制", pickup_evidence=source + "：" + value)
+        if any(term in value for term in ("校区", "园区", "校园", "大学", "安检区")):
+            evidence.append(source + "：" + value)
+    return dict(pickup_access="通行待确认" if evidence else "未发现取餐限制",
+                pickup_evidence="；".join(evidence) or "门店名及已返回标签未提示限制")

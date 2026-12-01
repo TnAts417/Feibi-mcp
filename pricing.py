@@ -6,7 +6,7 @@ from storage import comparison_policy, list_places, get_price_history
 from decimal import Decimal, InvalidOperation
 from typing import Optional, Annotated
 from pydantic import BaseModel, Field
-from luckin import rows, upstream
+from luckin import rows, upstream, pickup_access
 from storage import save_prices, Store, database, get_favorite_coffee, get_recent_store
 
 
@@ -180,7 +180,7 @@ async def find_cheapest_coffee(
             continue
         seen.add(store)
         attempted += 1
-        entry = dict(store_id=store, store=shop["deptName"], distance_km=shop["distance"],
+        entry = dict(**pickup_access(shop["deptName"], shop.get("deptTags")), store_id=store, store=shop["deptName"], distance_km=shop["distance"],
                      work_status=status, closes_at=shop.get("workTimeEnd"), closing_soon=closing_soon(shop, now))
         try:
             product = await match_drink(store, coffee, options, target)

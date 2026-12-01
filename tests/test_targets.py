@@ -32,7 +32,7 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
         set_comparison_policy(500,2)
         targets.set_target_policy(5000)
         self.assertEqual(comparison_policy(),(500,2))
-        shops=[dict(store_id=i,store=str(i),distance_m=i,status="营业中") for i in range(1,8)]
+        shops=[dict(store_id=i,store=str(i),distance_m=i,status="营业中",pickup_access="明确限制" if i==7 else "未发现取餐限制") for i in range(1,8)]
         product=dict(productId=1,skuCode="ICE",productName="美式")
         async def preview(sid,*args):
             return dict(checkout=dict(discountPrice=9.9 if sid==7 else 10))
@@ -44,3 +44,13 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(last["matched"][0]["store_id"],7)
             self.assertEqual(len(targets.collect_target_alerts(page["scan_id"])),1)
             self.assertEqual(targets.collect_target_alerts(page["scan_id"]),[])
+
+            summary=targets.get_check_history()[0]
+            self.assertEqual((summary["status"],summary["quoted"],summary["hits"]),("完成",7,1))
+            self.assertEqual(summary["lowest"]["store_id"],7)
+            self.assertEqual(summary["lowest_without_known_restriction"]["checkout_yuan"],10)
+
+    def test_pickup_evidence(self):
+        self.assertEqual(targets.pickup_access("大学校区内部店")["pickup_access"], "明确限制")
+        self.assertEqual(targets.pickup_access("北校区")["pickup_access"], "通行待确认")
+        self.assertIn("官方标签",targets.pickup_access("中心店",["仅限员工"])["pickup_evidence"])

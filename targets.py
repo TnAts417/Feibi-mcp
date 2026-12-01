@@ -4,11 +4,12 @@ import json
 import math
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from luckin import rows, upstream, reuse_connection
+from luckin import rows, upstream, reuse_connection, pickup_access
 from pricing import MatchError, drink_request, match_drink, preview_sku
 from storage import Store, database, get_favorite_coffee
 
@@ -64,8 +65,8 @@ async def discover(origin, radius):
             meters = distance(origin, float(lat), float(lon))
             if meters <= radius:
                 shops[int(shop["deptId"])] = dict(store_id=int(shop["deptId"]), store=shop["deptName"],
-                    distance_m=round(meters), status=shop.get("workStatus", "未知"))
-    shops.setdefault(origin.deptId, dict(store_id=origin.deptId, store=origin.deptName, distance_m=0, status="未知"))
+                    distance_m=round(meters), **pickup_access(shop["deptName"], shop.get("deptTags")), status=shop.get("workStatus", "未知"))
+    shops.setdefault(origin.deptId, dict(store_id=origin.deptId, store=origin.deptName, distance_m=0, **pickup_access(origin.deptName), status="未知"))
     coverage = dict(sample_points=len(points), failed_points=failed, discovered=len(shops),
                     farthest_discovered_m=max(s["distance_m"] for s in shops.values()),
                     scope="中心与两圈抽样；结果仅覆盖返回且位于半径内的门店。")
@@ -73,13 +74,24 @@ async def discover(origin, radius):
 
 
 async def find_target_coffee(radius_m: int | None = None, target_yuan: Decimal | None = None,
-                             scan_id: str | None = None, offset: int = 0) -> dict:
+                             scan_id: str | None = None, offset: int = 0,
+                             source: Literal["manual","scheduled"] = "manual") -> dict:
     """「找找9.9」按默认饮品规格多点查目标结算价。继续用 scan_id 和 next_offset 逐批调用，直到 next_offset 为空。"""
-    async with reuse_connection():
-        return await search_page(radius_m, target_yuan, scan_id, offset)
+    run_id = scan_id or uuid4().hex
+    if scan_id is None:
+        with database() as db:
+            db.execute("INSERT INTO check_runs(id,started,source) VALUES (?,?,?)",
+                       (run_id, datetime.now(SHANGHAI).isoformat(timespec="seconds"), source))
+    try:
+        async with reuse_connection():
+            return await search_page(radius_m, target_yuan, scan_id, offset, run_id)
+    except Exception:
+        with database() as db:
+            db.execute("UPDATE check_runs SET failed=1 WHERE id=?", (run_id,))
+        raise
 
 
-async def search_page(radius_m, target_yuan, scan_id, offset):
+async def search_page(radius_m, target_yuan, scan_id, offset, run_id=None):
     if scan_id is None:
         if offset:
             raise ValueError("续查需要 scan_id")
@@ -104,7 +116,7 @@ async def search_page(radius_m, target_yuan, scan_id, offset):
                 continue
         state = dict(shops=shops, coverage=coverage, drink=drink, options=options,
                      product_id=anchor["productId"] if anchor else None, sku=anchor["skuCode"] if anchor else None, policy=policy.model_dump(mode="json"))
-        scan_id = uuid4().hex
+        scan_id = run_id or uuid4().hex
         with database() as db:
             db.execute("DELETE FROM target_hits WHERE scan_id IN (SELECT id FROM target_scans WHERE created < unixepoch()-86400)")
             db.execute("DELETE FROM target_scans WHERE created < unixepoch()-86400")
@@ -146,6 +158,11 @@ async def search_page(radius_m, target_yuan, scan_id, offset):
     hits = [s for s in valid if s["meets_target"]]
     # 只允许根据本次真实核价结果生成提醒。
     with database() as db:
+        db.execute("INSERT OR IGNORE INTO check_runs(id,started,source) VALUES (?,?,?)",
+                   (scan_id,datetime.now(SHANGHAI).isoformat(timespec="seconds"),"manual"))
+        db.execute("UPDATE check_runs SET discovered=?, failed=0 WHERE id=?", (len(state["shops"]),scan_id))
+        db.executemany("INSERT OR REPLACE INTO check_results VALUES (?,?,?)",
+                       [(scan_id,r["store_id"],json.dumps(r)) for r in batch])
         db.executemany("DELETE FROM target_hits WHERE scan_id=? AND store_id=?",
                        [(scan_id, result["store_id"]) for result in batch])
         for hit in hits:
@@ -153,7 +170,7 @@ async def search_page(radius_m, target_yuan, scan_id, offset):
                        (scan_id,hit["store_id"],json.dumps(hit)))
     end = offset + len(batch)
     return dict(scan_id=scan_id,next_offset=end if end<len(state["shops"]) else None,
-                policy=state["policy"],coverage=state["coverage"],stores=batch,matched=hits,
+                summary=run_summary(scan_id),policy=state["policy"],coverage=state["coverage"],stores=batch,matched=hits,
                 batch_quoted=len(valid),batch_unverified=len(batch)-len(valid),
                 batch_lowest_yuan=min((s["checkout_yuan"] for s in valid),default=None))
 
@@ -170,3 +187,25 @@ def collect_target_alerts(scan_id: str) -> list[dict]:
                 "INSERT OR IGNORE INTO target_alerts VALUES (?,?)",(today,sid)).rowcount:
                 result.append(quote)
     return result
+
+    
+def run_summary(scan_id):
+    with database() as db:
+        started,source,total,failed = db.execute(
+            "SELECT started,source,discovered,failed FROM check_runs WHERE id=?", (scan_id,)).fetchone()
+        results = [json.loads(r[0]) for r in db.execute("SELECT result FROM check_results WHERE run=?", (scan_id,))]
+    quotes = sorted((r for r in results if "checkout_yuan" in r),key=lambda r:(r["checkout_yuan"],r["distance_m"]))
+    unrestricted = [r for r in quotes if r.get("pickup_access") == "未发现取餐限制"]
+    return dict(scan_id=scan_id, started=started, source=source,
+                status="完成" if total is not None and total==len(results) else ("失败" if failed else "尚未完成"),
+                discovered=total, checked=len(results), quoted=len(quotes), hits=sum(r["meets_target"] for r in quotes),
+                lowest=next(iter(quotes),None), lowest_without_known_restriction=next(iter(unrestricted),None))
+
+
+def get_check_history(day: str | None = None) -> list[dict]:
+    """啡比今天查过了吗？返回上海日期内目标查价的手动和定时记录、进度、达标数及两类最低价。"""
+    day = day or datetime.now(SHANGHAI).date().isoformat()
+    datetime.strptime(day,"%Y-%m-%d")
+    with database() as db:
+        ids = db.execute("SELECT id FROM check_runs WHERE substr(started,1,10)=? ORDER BY started DESC", (day,)).fetchall()
+    return [run_summary(row[0]) for row in ids]
