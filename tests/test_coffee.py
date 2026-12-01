@@ -68,3 +68,34 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({(s["kind"], s["minimum_yuan"], s["samples"]) for s in history["summaries"]},
                          {("estimate", 10, 1), ("checkout", 9, 1)})
         self.assertEqual(server.get_price_history(store_id=2)["observations"], [])
+
+    async def test_locations_filters_and_checkout_policy(self):
+        server.save_place("公司", self.store)
+        server.set_comparison_policy(500, 2)
+        async def checkout(name, args):
+            reply = await self.remote(name, args)
+            if name == "queryShopList":
+                reply["data"] = [
+                    dict(deptId=1, deptName="原店", distance=0, workStatus="营业中"),
+                    dict(deptId=3, deptName="停业", distance=0.1, workStatus="休息中"),
+                    dict(deptId=2, deptName="其他店", distance=0.2, workStatus="营业中"),
+                    dict(deptId=4, deptName="远店", distance=0.6, workStatus="营业中")]
+            if name == "previewOrder":
+                reply["data"]["discountPrice"] = 10 if args["deptId"] == 1 else 9
+            return reply
+        self.api.side_effect = checkout
+        rows = await server.find_cheapest_coffee(place="公司", open_only=True, price_type="checkout")
+        self.assertEqual([r["store_id"] for r in rows], [2, 1])
+        self.assertTrue(rows[1]["recommended"])
+        self.assertEqual(rows[1]["quoted_stores"], 2)
+
+    async def test_history_uses_prior_days_only(self):
+        from storage import database
+        from datetime import datetime, timedelta, timezone
+        yesterday = datetime.now(timezone(timedelta(hours=8))) - timedelta(days=1)
+        with database() as db:
+            for sku, kind, cents in [("ICE", "estimate", 1200), ("ICE","checkout", 500), ("HOT","estimate", 400)]:
+                db.execute("INSERT INTO price_history VALUES (?,?,?,?,?,?,?)",
+                           (yesterday.isoformat(), 1, "原店", "美式", sku, kind, cents))
+        result = await server.compare_price_history()
+        self.assertEqual((result["observed_days"],result["difference_yuan"]), (1,-2))

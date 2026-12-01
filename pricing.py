@@ -1,4 +1,8 @@
 import json
+from datetime import datetime, timedelta, timezone
+from statistics import mean
+from typing import Literal
+from storage import comparison_policy, list_places, get_price_history
 from decimal import Decimal, InvalidOperation
 from typing import Optional, Annotated
 from pydantic import BaseModel, Field
@@ -106,6 +110,17 @@ async def preview_sku(store, name, product_id, sku):
     return dict(store_id=store, product=name, sku=sku, checkout=reply["data"])
 
 
+def closing_soon(shop, now):
+    if shop.get("workStatus") != "营业中":
+        return False
+    try:
+        hour, minute = map(int, shop["workTimeEnd"].split(":"))
+        remaining = (hour * 60 + minute - now.hour * 60 - now.minute) % 1440
+        return remaining <= 30
+    except (KeyError, ValueError, AttributeError):
+        return False
+
+
 async def find_cheapest_coffee(
     quotes: Optional[list[Quote]] = None,
     coffee: Optional[str] = None,
@@ -113,11 +128,21 @@ async def find_cheapest_coffee(
     longitude: Annotated[Optional[float], Field(ge=-180, le=180)] = None,
     base_store: Optional[Store] = None,
     temporary_options: Optional[dict[str, str]] = None,
+    place: Optional[str] = None,
+    open_only: bool = False,
+    radius_m: Annotated[Optional[int], Field(ge=0)] = None,
+    min_saving_yuan: Annotated[Optional[float], Field(ge=0, allow_inf_nan=False)] = None,
+    price_type: Literal["estimate", "checkout"] = "estimate",
     limit: Annotated[int, Field(ge=1, le=8)] = 3,
 ) -> list[dict]:
-    """传饮品名、经纬度，比较最近 limit 家门店同一商品规格的实时预估价（人民币元）。“比一下”可无参数调用：省略坐标优先使用已保存坐标的默认门店，其次使用最近订单门店，可用 base_store 指定原店；省略饮品取收藏。也可只传 quotes。"""
+    """传饮品名、经纬度，比较最近 limit 家门店同一商品规格的实时预估价（人民币元）。“比一下”可无参数调用：省略坐标优先使用已保存坐标的默认门店，其次使用最近订单门店，可用 base_store 指定原店；省略饮品取收藏。也可只传 quotes。open_only 仅选已确认营业门店；radius_m 为直线距离；min_saving_yuan 为换店门槛；place 选命名地点；price_type=checkout 逐店预览并按结算金额排序。"""
+    if place is not None:
+        saved = list_places().get(place.strip())
+        if not saved or base_store:
+            raise ValueError("请指定一个已保存地点或基准门店")
+        base_store = Store.model_validate(saved)
     if quotes is not None:
-        if not quotes or any(v is not None for v in (coffee, latitude, longitude, base_store, temporary_options)):
+        if not quotes or open_only or price_type != "estimate" or radius_m is not None or min_saving_yuan is not None or any(v is not None for v in (coffee, latitude, longitude, base_store, temporary_options)):
             raise ValueError("请单独提供非空 quotes，或提供饮品名及经纬度")
         return [q.model_dump() for q in sorted(quotes, key=lambda q: q.payable_cents)]
     if (latitude is None) != (longitude is None) or (base_store and latitude is not None):
@@ -130,41 +155,86 @@ async def find_cheapest_coffee(
     shops = sorted(rows(await upstream("queryShopList", dict(latitude=latitude, longitude=longitude))),
                    key=lambda item: float(item["distance"]))
     if base_store:
-        shops.insert(0, dict(**base_store.model_dump(), distance=0))
+        official = next((s for s in shops if int(s["deptId"]) == base_store.deptId), {})
+        shops.insert(0, {**base_store.model_dump(), **official, "distance": 0})
+    default_radius, default_saving = comparison_policy()
+    radius_m = default_radius if radius_m is None else radius_m
+    min_saving_yuan = default_saving if min_saving_yuan is None else min_saving_yuan
+    now = datetime.now(timezone(timedelta(hours=8)))
+    attempted = 0
     ranked, skipped, seen = [], [], set()
     target = None
     for shop in shops:
         store = int(shop["deptId"])
         if store in seen:
             continue
+        status = shop.get("workStatus") or "未知"
+        original = bool(base_store and store == base_store.deptId)
+        if radius_m is not None and float(shop["distance"]) * 1000 > radius_m:
+            continue
+        if status != "营业中" and (open_only or status != "未知"):
+            if original:
+                skipped.append(dict(store_id=store, store=shop["deptName"], distance_km=0,
+                                    work_status=status, reason="原店营业状态：" + status))
+                seen.add(store)
+            continue
         seen.add(store)
-        entry = dict(store_id=store, store=shop["deptName"], distance_km=shop["distance"])
+        attempted += 1
+        entry = dict(store_id=store, store=shop["deptName"], distance_km=shop["distance"],
+                     work_status=status, closes_at=shop.get("workTimeEnd"), closing_soon=closing_soon(shop, now))
         try:
             product = await match_drink(store, coffee, options, target)
-            price = Decimal(str(product.get("estimatePrice")))
-            if not price.is_finite() or price < 0:
+            entry.update(product_id=product["productId"], product=product["productName"], sku=product["skuCode"])
+            try:
+                price = Decimal(str(product.get("estimatePrice")))
+                if price.is_finite() and price >= 0:
+                    entry["estimate_yuan"] = float(price)
+            except InvalidOperation:
+                pass
+            if "estimate_yuan" not in entry and price_type == "estimate":
                 raise MatchError("缺少有效预估价")
             target = variant(product)
-            ranked.append(dict(**entry, product_id=product["productId"], product=product["productName"], sku=product["skuCode"],
-                               estimate_yuan=float(price)))
+            ranked.append(entry)
         except MatchError as exc:
             skipped.append(dict(**entry, reason=str(exc)))
         except InvalidOperation:
             skipped.append(dict(**entry, reason="缺少有效预估价"))
         except Exception:
             skipped.append(dict(**entry, reason="门店商品查询失败"))
-        if len(seen) == limit:
+        if attempted == limit:
             break
+    save_prices([r for r in ranked if "estimate_yuan" in r], "estimate")
+    key = "estimate_yuan"
+    if price_type == "checkout":
+        key = "checkout_yuan"
+        confirmed = []
+        for row in ranked:
+            try:
+                preview = await preview_sku(row["store_id"], row["product"], row["product_id"], row["sku"])
+                amount = Decimal(str(preview["checkout"].get("discountPrice")))
+                if not amount.is_finite() or amount < 0:
+                    raise ValueError()
+                row[key] = float(amount)
+                confirmed.append(row)
+            except Exception:
+                skipped.append(dict(**row, reason="未取得有效结算预览价"))
+        ranked = confirmed
     if base_store:
-        baseline = next((x["estimate_yuan"] for x in ranked if x["store_id"] == base_store.deptId), None)
+        baseline = next((x[key] for x in ranked if x["store_id"] == base_store.deptId), None)
         for entry in ranked + skipped:
             entry["is_base_store"] = entry["store_id"] == base_store.deptId
-            entry["difference_yuan"] = (round(entry["estimate_yuan"] - baseline, 2)
-                                        if baseline is not None and "estimate_yuan" in entry else None)
+            entry["difference_yuan"] = (round(entry[key] - baseline, 2)
+                                        if baseline is not None and key in entry else None)
     for entry in ranked + skipped:
         entry.update(quoted_stores=len(ranked), checked_stores=len(seen))
-    save_prices(ranked, "estimate")
-    return sorted(ranked, key=lambda entry: entry["estimate_yuan"]) + skipped
+    ranked.sort(key=lambda row: (row[key], not row.get("is_base_store"), row["distance_km"]))
+    if ranked:
+        best = ranked[0]
+        original_quote = next((r for r in ranked if r.get("is_base_store")), None)
+        if original_quote and round(original_quote[key] - best[key], 2) < min_saving_yuan:
+            best = original_quote
+        best.update(recommended=True, min_saving_yuan=min_saving_yuan, radius_m=radius_m)
+    return ranked + skipped
 
     
 async def preview_cheapest_coffee(
@@ -182,3 +252,33 @@ async def preview_cheapest_coffee(
     preview = await preview_sku(best["store_id"], best["product"], best["product_id"], best["sku"])
     return dict(comparison=results, selected_store=best["store"], estimate_yuan=best["estimate_yuan"],
                 checkout_yuan=preview["checkout"].get("discountPrice"), preview=preview)
+
+    
+async def compare_price_history(price_type: Literal["estimate", "checkout"] = "estimate",
+                                place: Optional[str] = None, coffee: Optional[str] = None) -> dict:
+    """查询当前基准门店同 SKU 价格，对比过去 30 个上海自然日（不含今天）的每日均价。"""
+    prefs = get_favorite_coffee()
+    store = list_places().get(place.strip()) if place else prefs.get("default_store")
+    if not store:
+        raise ValueError("未找到指定地点或默认门店")
+    drink, options = drink_request(prefs, coffee, None)
+    product = await match_drink(store["deptId"], drink, options)
+    sku = product["skuCode"]
+    if price_type == "checkout":
+        preview = await preview_sku(store["deptId"], product["productName"], product["productId"], sku)
+        raw = preview["checkout"].get("discountPrice")
+    else:
+        raw = product.get("estimatePrice")
+    amount = Decimal(str(raw))
+    if not amount.is_finite() or amount < 0:
+        raise ValueError("缺少有效当前价格")
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    history = get_price_history(today - timedelta(days=30), today - timedelta(days=1), store["deptId"], sku)
+    days = {}
+    for point in history["observations"]:
+        if point["kind"] == price_type:
+            days.setdefault(point["observed"][:10], []).append(point["yuan"])
+    average = mean(mean(values) for values in days.values()) if days else None
+    return dict(store=store["deptName"], sku=sku, price_type=price_type, current_yuan=float(amount),
+                observed_days=len(days), prior_daily_average_yuan=round(average, 2) if days else None,
+                difference_yuan=round(float(amount)-average, 2) if days else None)

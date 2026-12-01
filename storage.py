@@ -21,6 +21,8 @@ def database():
             observed TEXT NOT NULL, store_id INTEGER NOT NULL, store TEXT, product TEXT NOT NULL,
             sku TEXT NOT NULL, kind TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents >= 0))""")
         db.execute("CREATE INDEX IF NOT EXISTS prices_by_time ON price_history(observed)")
+        db.execute("CREATE TABLE IF NOT EXISTS places (name TEXT PRIMARY KEY, shop TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS comparison_policy (id INTEGER PRIMARY KEY, radius INTEGER, saving REAL)")
         yield db
 
 
@@ -162,3 +164,34 @@ def get_price_history(start: Optional[date] = None, end: Optional[date] = None,
         group["samples"] += 1
         group["minimum_yuan"] = min(group["minimum_yuan"], entry["yuan"])
     return dict(start=start.isoformat(), end=end.isoformat(), summaries=list(groups.values()), observations=points)
+
+    
+def save_place(name: str, store: Store) -> dict:
+    """保存或更新命名地点的基准门店，例如公司、家。"""
+    name = name.strip()
+    if not name:
+        raise ValueError("请输入地点名称")
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO places VALUES (?,?)", (name, store.model_dump_json()))
+    return dict(name=name, store=store.model_dump())
+
+
+def list_places() -> dict:
+    """查看已保存的地点及其基准门店。"""
+    with database() as db:
+        return {name: json.loads(shop) for name, shop in db.execute("SELECT name,shop FROM places ORDER BY name")}
+
+
+def set_comparison_policy(radius_m: Optional[int] = None, min_saving_yuan: float = 0) -> dict:
+    """保存默认换店规则，完整替换距离与价差门槛；省略距离表示不限。"""
+    import math
+    if (radius_m is not None and radius_m < 0) or not math.isfinite(min_saving_yuan) or min_saving_yuan < 0:
+        raise ValueError("距离和价差必须为非负有限值")
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO comparison_policy VALUES (1,?,?)", (radius_m, min_saving_yuan))
+    return dict(radius_m=radius_m, min_saving_yuan=min_saving_yuan)
+
+
+def comparison_policy():
+    with database() as db:
+        return db.execute("SELECT radius,saving FROM comparison_policy WHERE id=1").fetchone() or (None, 0)

@@ -52,3 +52,11 @@ server.py 注册 MCP 工具；luckin.py 处理瑞幸鉴权和 MCP 通信；prici
 ```powershell
 .\.venv\Scripts\python -m unittest discover -s tests -v
 ```
+
+## 选店与历史比较
+
+- “只看营业中的店”使用 open_only；营业状态来自瑞幸，距当日或次日打烊不超过 30 分钟标记 closing_soon。默认排除明确非营业门店，严格筛选也排除状态未知门店。
+- “500 米内，省 2 元才换店”可临时传 radius_m 和 min_saving_yuan；要长期保存使用 set_comparison_policy。距离为门店间直线距离，门槛作用于原店有有效报价的情况。
+- “按结算价比一次”使用 find_cheapest_coffee 的 price_type=checkout。对各门店匹配到的同规格单杯逐一调用预览，按有效结算金额排序，并保留估价及失败原因。
+- “今天比平时贵吗”使用 compare_price_history，比较同店、同 SKU、同价格类型的过去 30 个自然日。每个有记录的日期权重相同，缺少记录时只报当前价格和样本天数。
+- save_place 保存具名地点及基准门店，list_places 查看清单。比价时传 place 即可临时切换，不改默认门店。
