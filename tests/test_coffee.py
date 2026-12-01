@@ -1,0 +1,48 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import server
+
+
+class CoffeeTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, COFFEE_DATA_DIR=tmp.name)
+        env.start()
+        self.addCleanup(env.stop)
+        mock = patch("server.upstream", side_effect=self.remote)
+        self.api = mock.start()
+        self.addCleanup(mock.stop)
+        self.store = server.Store(deptId=1, deptName="原店", latitude=22, longitude=113)
+        server.set_preferences("美式", default_store=self.store, options={"温度": "冰"})
+
+    async def remote(self, name, args):
+        if name == "queryShopList":
+            data = [dict(deptId=2, deptName="其他店", distance=0.2)]
+        elif name == "searchProductForMcp":
+            hot = "热" in args["query"]
+            data = [dict(productName="美式", productId=7, skuCode="HOT" if hot else "ICE",
+                         productAttrs=[dict(attributeId=1, attributeName="温度", productSubAttrs=[
+                             dict(attributeId=2 if hot else 3, attributeName="热" if hot else "冰")])],
+                         estimatePrice=10 if args["deptId"] == 1 else None)]
+        elif name == "previewOrder":
+            data = dict(discountPrice=9)
+        else:
+            self.fail(name)
+        return dict(code=0, data=data)
+
+    async def test_compare_and_override(self):
+        hot, missing = await server.find_cheapest_coffee(temporary_options={"温度": "热"})
+        self.assertEqual((hot["store_id"], hot["sku"], hot["quoted_stores"]), (1, "HOT", 1))
+        self.assertEqual(missing["reason"], "缺少有效预估价")
+        cold, _ = await server.find_cheapest_coffee()
+        self.assertEqual(cold["sku"], "ICE")
+
+    async def test_preview(self):
+        result = await server.preview_coffee()
+        self.assertEqual(result["checkout"]["discountPrice"], 9)
+        self.api.assert_awaited_with("previewOrder", dict(deptId=1, productList=[
+            dict(amount=1, productId=7, skuCode="ICE")]))
