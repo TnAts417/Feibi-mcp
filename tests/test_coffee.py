@@ -47,3 +47,16 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["checkout"]["discountPrice"], 9)
         self.api.assert_awaited_with("previewOrder", dict(deptId=1, productList=[
             dict(amount=1, productId=7, skuCode="ICE")]))
+
+    async def test_cheapest_preview_tie(self):
+        async def tie(name, args):
+            reply = await self.remote(name, args)
+            if name == "searchProductForMcp":
+                reply["data"][0]["estimatePrice"] = 10
+            return reply
+        self.api.side_effect = tie
+        result = await server.preview_cheapest_coffee()
+        self.assertEqual((result["selected_store"], result["estimate_yuan"], result["checkout_yuan"]),
+                         ("原店", 10, 9))
+        self.api.assert_awaited_with("previewOrder", dict(deptId=1, productList=[
+            dict(amount=1, productId=7, skuCode="ICE")]))

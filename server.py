@@ -2,7 +2,7 @@ from typing import Optional
 from pydantic import Field
 from mcp.server.fastmcp import FastMCP
 from luckin import upstream
-from pricing import find_cheapest_coffee, preview_coffee, update_coffee_options
+from pricing import preview_cheapest_coffee, find_cheapest_coffee, preview_coffee, update_coffee_options
 from storage import (get_favorite_coffee, get_monthly_expense, get_recent_store,
                      import_order, record_expense, set_preferences)
 
@@ -27,9 +27,10 @@ async def compare_nearby_stores(latitude: float = Field(ge=-90, le=90), longitud
 
 for tool in (set_preferences, get_favorite_coffee, prepare_daily_coffee, compare_nearby_stores,
              import_order, get_recent_store, update_coffee_options, preview_coffee,
-             find_cheapest_coffee, record_expense, get_monthly_expense):
+             preview_cheapest_coffee, find_cheapest_coffee, record_expense, get_monthly_expense):
     app.tool()(tool)
 
 
 if __name__ == "__main__":
     app.run(transport="stdio")
+

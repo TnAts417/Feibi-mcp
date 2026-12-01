@@ -84,13 +84,17 @@ async def preview_coffee(store_id: Optional[int] = None, coffee: Optional[str] =
     if not store:
         raise ValueError("请提供门店 ID")
     product = await match_drink(store, drink, options)
-    item = dict(amount=1, productId=product["productId"], skuCode=product["skuCode"])
+    return await preview_sku(store, product["productName"], product["productId"], product["skuCode"])
+
+
+async def preview_sku(store, name, product_id, sku):
+    item = dict(amount=1, productId=product_id, skuCode=sku)
     reply = await upstream("previewOrder", dict(deptId=store, productList=[item]))
     if isinstance(reply, list):
         reply = json.loads(reply[0]["text"])
     if reply.get("code") != 0:
         raise ValueError("结算预览失败：" + str(reply.get("msg", "")))
-    return dict(store_id=store, product=product["productName"], sku=item["skuCode"], checkout=reply["data"])
+    return dict(store_id=store, product=name, sku=sku, checkout=reply["data"])
 
 
 async def find_cheapest_coffee(
@@ -132,7 +136,7 @@ async def find_cheapest_coffee(
             if not price.is_finite() or price < 0:
                 raise MatchError("缺少有效预估价")
             target = variant(product)
-            ranked.append(dict(**entry, product=product["productName"], sku=product["skuCode"],
+            ranked.append(dict(**entry, product_id=product["productId"], product=product["productName"], sku=product["skuCode"],
                                estimate_yuan=float(price)))
         except MatchError as exc:
             skipped.append(dict(**entry, reason=str(exc)))
@@ -151,3 +155,20 @@ async def find_cheapest_coffee(
     for entry in ranked + skipped:
         entry.update(quoted_stores=len(ranked), checked_stores=len(seen))
     return sorted(ranked, key=lambda entry: entry["estimate_yuan"]) + skipped
+
+    
+async def preview_cheapest_coffee(
+    coffee: Optional[str] = None, base_store: Optional[Store] = None,
+    temporary_options: Optional[dict[str, str]] = None,
+    limit: Annotated[int, Field(ge=1, le=8)] = 3,
+) -> dict:
+    """实时比价后直接预览最低报价门店的一杯咖啡。同价优先原店，返回预估价和结算价。"""
+    results = await find_cheapest_coffee(coffee=coffee, base_store=base_store,
+                                         temporary_options=temporary_options, limit=limit)
+    valid = [row for row in results if "estimate_yuan" in row]
+    if not valid:
+        return dict(comparison=results, preview=None)
+    best = min(valid, key=lambda row: (row["estimate_yuan"], not row.get("is_base_store")))
+    preview = await preview_sku(best["store_id"], best["product"], best["product_id"], best["sku"])
+    return dict(comparison=results, selected_store=best["store"], estimate_yuan=best["estimate_yuan"],
+                checkout_yuan=preview["checkout"].get("discountPrice"), preview=preview)
