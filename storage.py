@@ -17,6 +17,10 @@ def database():
         db.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS orders (ref TEXT PRIMARY KEY, day TEXT, cents INTEGER)")
         db.execute('CREATE TABLE IF NOT EXISTS imported_orders (ref TEXT PRIMARY KEY, ordered REAL NOT NULL, shop TEXT NOT NULL)')
+        db.execute("""CREATE TABLE IF NOT EXISTS price_history (
+            observed TEXT NOT NULL, store_id INTEGER NOT NULL, store TEXT, product TEXT NOT NULL,
+            sku TEXT NOT NULL, kind TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents >= 0))""")
+        db.execute("CREATE INDEX IF NOT EXISTS prices_by_time ON price_history(observed)")
         yield db
 
 
@@ -118,3 +122,43 @@ def get_monthly_expense(month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")) 
     with database() as db:
         count, total = db.execute("SELECT COUNT(*), COALESCE(SUM(cents),0) FROM orders WHERE substr(day,1,7)=?", (month,)).fetchone()
     return dict(month=month, orders=count, total_cents=total, currency="CNY")
+
+
+def save_prices(entries, kind):
+    observed = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="microseconds")
+    with database() as db:
+        db.executemany("INSERT INTO price_history VALUES (?,?,?,?,?,?,?)",
+                       [(observed, row["store_id"], row.get("store"), row["product"], row["sku"],
+                         kind, round(row["estimate_yuan"] * 100)) for row in entries])
+
+
+def get_price_history(start: Optional[date] = None, end: Optional[date] = None,
+                      store_id: Optional[int] = None, sku: Optional[str] = None,
+                      product: Optional[str] = None) -> dict:
+    """查询本地历史报价。默认本周（上海时间），含首尾日。按门店、SKU 和报价类型分别返回最低价及样本数。"""
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    end = end or today
+    start = start or end - timedelta(days=end.weekday())
+    if start > end:
+        raise ValueError("开始日期须早于或等于结束日期")
+    filters = ["observed >= ?", "observed < ?"]
+    params = [start.isoformat(), (end + timedelta(days=1)).isoformat()]
+    for field, value in (("store_id", store_id), ("sku", sku), ("product", product)):
+        if value is not None:
+            filters.append(field + " = ?")
+            params.append(value)
+    with database() as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT observed, store_id, store, product, sku, kind, cents FROM price_history WHERE "
+                          + " AND ".join(filters) + " ORDER BY observed", params).fetchall()
+    points, groups = [], {}
+    for row in rows:
+        entry = dict(row)
+        entry["yuan"] = entry.pop("cents") / 100
+        points.append(entry)
+        key = (entry["store_id"], entry["sku"], entry["kind"])
+        group = groups.setdefault(key, dict(store_id=key[0], sku=key[1], kind=key[2],
+                                            minimum_yuan=entry["yuan"], samples=0))
+        group["samples"] += 1
+        group["minimum_yuan"] = min(group["minimum_yuan"], entry["yuan"])
+    return dict(start=start.isoformat(), end=end.isoformat(), summaries=list(groups.values()), observations=points)

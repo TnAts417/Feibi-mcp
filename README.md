@@ -36,3 +36,19 @@ python -m venv .venv
 
 
 
+
+## 最低价预览与价格历史
+
+“看看最便宜那家结算多少”调用 preview_cheapest_coffee，重新查询附近门店，并使用最低报价对应的门店和 SKU 做一杯的结算预览。同价优先原店。返回搜索预估价、结算预览价及官方优惠数据。
+
+每次实时比价的有效报价以 estimate 保存，单杯结算预览价以 checkout 保存。get_price_history 默认查询上海时间本周，可传日期范围、门店 ID、商品名或 SKU。各门店、规格及价格类型分别统计。数据从启用该功能后开始积累。
+
+## 开发与测试
+
+server.py 注册 MCP 工具；luckin.py 处理瑞幸鉴权和 MCP 通信；pricing.py 处理商品匹配、比价和预览；storage.py 管理 SQLite。原有 stdio 启动命令继续使用。
+
+在项目根目录运行离线回归测试：
+
+```powershell
+.\.venv\Scripts\python -m unittest discover -s tests -v
+```

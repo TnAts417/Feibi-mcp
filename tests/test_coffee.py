@@ -60,3 +60,11 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
                          ("原店", 10, 9))
         self.api.assert_awaited_with("previewOrder", dict(deptId=1, productList=[
             dict(amount=1, productId=7, skuCode="ICE")]))
+
+    async def test_history_separates_sources_and_skus(self):
+        await server.preview_cheapest_coffee()
+        await server.find_cheapest_coffee(temporary_options={"温度": "热"})
+        history = server.get_price_history(store_id=1, sku="ICE")
+        self.assertEqual({(s["kind"], s["minimum_yuan"], s["samples"]) for s in history["summaries"]},
+                         {("estimate", 10, 1), ("checkout", 9, 1)})
+        self.assertEqual(server.get_price_history(store_id=2)["observations"], [])

@@ -3,7 +3,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Optional, Annotated
 from pydantic import BaseModel, Field
 from luckin import rows, upstream
-from storage import Store, database, get_favorite_coffee, get_recent_store
+from storage import save_prices, Store, database, get_favorite_coffee, get_recent_store
 
 
 class Quote(BaseModel):
@@ -94,6 +94,15 @@ async def preview_sku(store, name, product_id, sku):
         reply = json.loads(reply[0]["text"])
     if reply.get("code") != 0:
         raise ValueError("结算预览失败：" + str(reply.get("msg", "")))
+    checkout = reply["data"]
+    price = checkout.get("discountPrice")
+    if price is not None:
+        try:
+            amount = Decimal(str(price))
+        except InvalidOperation:
+            amount = Decimal("NaN")
+        if amount.is_finite() and amount >= 0:
+            save_prices([dict(store_id=store, product=name, sku=sku, estimate_yuan=float(amount))], "checkout")
     return dict(store_id=store, product=name, sku=sku, checkout=reply["data"])
 
 
@@ -154,6 +163,7 @@ async def find_cheapest_coffee(
                                         if baseline is not None and "estimate_yuan" in entry else None)
     for entry in ranked + skipped:
         entry.update(quoted_stores=len(ranked), checked_stores=len(seen))
+    save_prices(ranked, "estimate")
     return sorted(ranked, key=lambda entry: entry["estimate_yuan"]) + skipped
 
     
