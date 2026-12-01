@@ -3,7 +3,7 @@ from pydantic import Field
 from mcp.server.fastmcp import FastMCP
 from targets import get_check_history, collect_target_alerts, find_target_coffee, set_target_policy
 from luckin import upstream
-from pricing import compare_price_history, preview_cheapest_coffee, find_cheapest_coffee, preview_coffee, update_coffee_options
+from pricing import recheck_coupon, compare_price_history, preview_cheapest_coffee, find_cheapest_coffee, preview_coffee, update_coffee_options
 from storage import (list_places, save_place, set_comparison_policy, get_price_history, get_favorite_coffee, get_monthly_expense, get_recent_store,
                      import_order, record_expense, set_preferences)
 
@@ -26,7 +26,7 @@ async def compare_nearby_stores(latitude: float = Field(ge=-90, le=90), longitud
     return await upstream("queryShopList", dict(latitude=latitude, longitude=longitude))
 
 
-for tool in (get_check_history, collect_target_alerts, find_target_coffee, set_target_policy, list_places, save_place, set_comparison_policy, compare_price_history, get_price_history, set_preferences, get_favorite_coffee, prepare_daily_coffee, compare_nearby_stores,
+for tool in (recheck_coupon, get_check_history, collect_target_alerts, find_target_coffee, set_target_policy, list_places, save_place, set_comparison_policy, compare_price_history, get_price_history, set_preferences, get_favorite_coffee, prepare_daily_coffee, compare_nearby_stores,
              import_order, get_recent_store, update_coffee_options, preview_coffee,
              preview_cheapest_coffee, find_cheapest_coffee, record_expense, get_monthly_expense):
     app.tool()(tool)

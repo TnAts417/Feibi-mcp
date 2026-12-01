@@ -1,3 +1,4 @@
+from urllib.parse import urlencode
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import os
@@ -71,3 +72,12 @@ def pickup_access(name, tags=()):
             evidence.append(source + "：" + value)
     return dict(pickup_access="通行待确认" if evidence else "未发现取餐限制",
                 pickup_evidence="；".join(evidence) or "门店名及已返回标签未提示限制")
+
+
+def navigation(shop):
+    lat, lon = shop.get("latitude"), shop.get("longitude")
+    if lat is None or lon is None:
+        return {}
+    name = shop["deptName"]
+    query = urlencode({"position": f"{lon},{lat}", "name": name, "src": "feibi-mcp"})
+    return dict(address=shop.get("address"), map_url="https://uri.amap.com/marker?" + query)

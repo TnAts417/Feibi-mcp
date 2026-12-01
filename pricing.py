@@ -6,7 +6,8 @@ from storage import comparison_policy, list_places, get_price_history
 from decimal import Decimal, InvalidOperation
 from typing import Optional, Annotated
 from pydantic import BaseModel, Field
-from luckin import rows, upstream, pickup_access
+from uuid import uuid4
+from luckin import navigation, rows, upstream, pickup_access
 from storage import save_prices, Store, database, get_favorite_coffee, get_recent_store
 
 
@@ -100,14 +101,19 @@ async def preview_sku(store, name, product_id, sku):
         raise ValueError("结算预览失败：" + str(reply.get("msg", "")))
     checkout = reply["data"]
     price = checkout.get("discountPrice")
+    ref = None
     if price is not None:
         try:
             amount = Decimal(str(price))
         except InvalidOperation:
             amount = Decimal("NaN")
         if amount.is_finite() and amount >= 0:
+            ref = uuid4().hex
+            with database() as db:
+                db.execute("INSERT INTO preview_refs VALUES (?,?,?,?,?,?,?)",
+                           (ref,store,name,product_id,sku,int(round(amount*100)),datetime.now(timezone.utc).isoformat()))
             save_prices([dict(store_id=store, product=name, sku=sku, estimate_yuan=float(amount))], "checkout")
-    return dict(store_id=store, product=name, sku=sku, checkout=reply["data"])
+    return dict(preview_ref=ref,store_id=store, product=name, sku=sku, checkout=reply["data"])
 
 
 def closing_soon(shop, now):
@@ -180,7 +186,7 @@ async def find_cheapest_coffee(
             continue
         seen.add(store)
         attempted += 1
-        entry = dict(**pickup_access(shop["deptName"], shop.get("deptTags")), store_id=store, store=shop["deptName"], distance_km=shop["distance"],
+        entry = dict(**navigation(shop), **pickup_access(shop["deptName"], shop.get("deptTags")), store_id=store, store=shop["deptName"], distance_km=shop["distance"],
                      work_status=status, closes_at=shop.get("workTimeEnd"), closing_soon=closing_soon(shop, now))
         try:
             product = await match_drink(store, coffee, options, target)
@@ -211,6 +217,7 @@ async def find_cheapest_coffee(
         for row in ranked:
             try:
                 preview = await preview_sku(row["store_id"], row["product"], row["product_id"], row["sku"])
+                row["preview_ref"] = preview.get("preview_ref")
                 amount = Decimal(str(preview["checkout"].get("discountPrice")))
                 if not amount.is_finite() or amount < 0:
                     raise ValueError()
@@ -282,3 +289,21 @@ async def compare_price_history(price_type: Literal["estimate", "checkout"] = "e
     return dict(store=store["deptName"], sku=sku, price_type=price_type, current_yuan=float(amount),
                 observed_days=len(days), prior_daily_average_yuan=round(average, 2) if days else None,
                 difference_yuan=round(float(amount)-average, 2) if days else None)
+
+
+async def recheck_coupon(preview_ref: str) -> dict:
+    """领券后复查。使用领券前结算结果的 preview_ref 锁定同门店、同商品及同 SKU。"""
+    with database() as db:
+        row = db.execute("SELECT store,name,product_id,sku,cents,observed FROM preview_refs WHERE ref=?",
+                         (preview_ref,)).fetchone()
+    if not row:
+        raise ValueError("请先预览一杯并使用该次返回的 preview_ref")
+    store,name,pid,sku,cents,observed = row
+    result = await preview_sku(store,name,pid,sku)
+    if not result["preview_ref"]:
+        raise ValueError("未取得有效结算价")
+    current = Decimal(str(result["checkout"]["discountPrice"]))
+    before = Decimal(cents)/100
+    return dict(store_id=store, product=name, sku=sku, before_at=observed, before_yuan=float(before),
+                now_yuan=float(current), saved_yuan=float(before-current), meets_9_9=current<=Decimal("9.90"),
+                coupon_name=result["checkout"].get("couponName"), preview_ref=result["preview_ref"])

@@ -54,3 +54,33 @@ class TargetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(targets.pickup_access("大学校区内部店")["pickup_access"], "明确限制")
         self.assertEqual(targets.pickup_access("北校区")["pickup_access"], "通行待确认")
         self.assertIn("官方标签",targets.pickup_access("中心店",["仅限员工"])["pickup_evidence"])
+
+    async def test_quick_and_history(self):
+        from storage import save_prices
+        shops=[dict(store_id=i,store=str(i),distance_m=i,status="营业中",
+                    pickup_access="明确限制" if i==1 else "未发现取餐限制") for i in range(1,9)]
+        product=dict(productId=7,skuCode="ICE",productName="美式")
+        save_prices([dict(store_id=8,store="8",product="美式",sku="ICE",estimate_yuan=8)],"checkout")
+        async def discover(*args):
+            return [s.copy() for s in shops],{}
+        with patch("targets.discover",discover), patch("targets.match_drink",AsyncMock(return_value=product)), patch("targets.preview_sku",AsyncMock(return_value={"checkout":{"discountPrice":9.9}})):
+            fast=await targets.search_page(None,None,None,0,mode="nearest")
+            self.assertIsNone(fast["next_offset"])
+            self.assertEqual(fast["nearest_verified_hit"]["store_id"],2)
+            self.assertEqual(fast["summary"]["checked"],6)
+            history=await targets.search_page(None,None,None,0,mode="history")
+            first=history["stores"][0]
+            self.assertEqual((first["store_id"],first["historical_low_yuan"],first["checkout_yuan"]),(8,8,9.9))
+            self.assertEqual(history["next_offset"],6)
+
+    def test_switch_rule_and_map(self):
+        from luckin import navigation
+        from urllib.parse import urlsplit,parse_qs
+        link=navigation(dict(longitude=113,latitude=22,deptName="A&B",address="大堂"))
+        self.assertEqual(parse_qs(urlsplit(link["map_url"]).query)["name"],["A&B"])
+        set_comparison_policy(500,2)
+        base=dict(store_id=1,checkout_yuan=12.45,pickup_access="未发现取餐限制",distance_m=0)
+        rows=[base,dict(base,store_id=2,checkout_yuan=6,distance_m=2000),
+              dict(base,store_id=3,checkout_yuan=10.45,distance_m=300)]
+        advice=targets.switch_advice(rows,1)
+        self.assertEqual((advice["decision"],advice["candidate"]["store_id"],advice["saved_yuan"]),("可换店",3,2))

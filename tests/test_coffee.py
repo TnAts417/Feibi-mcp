@@ -99,3 +99,13 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
                            (yesterday.isoformat(), 1, "原店", "美式", sku, kind, cents))
         result = await server.compare_price_history()
         self.assertEqual((result["observed_days"],result["difference_yuan"]), (1,-2))
+
+    async def test_coupon_recheck_pins_original_item(self):
+        first=await server.preview_coffee()
+        async def discounted(name,args):
+            self.assertEqual(args,dict(deptId=1,productList=[dict(amount=1,productId=7,skuCode="ICE")]))
+            return dict(code=0,data=dict(discountPrice=8.5))
+        self.api.side_effect=discounted
+        after=await server.recheck_coupon(first["preview_ref"])
+        self.assertEqual((after["before_yuan"],after["now_yuan"],after["saved_yuan"]),(9,8.5,.5))
+        self.assertIsNone(after["coupon_name"])

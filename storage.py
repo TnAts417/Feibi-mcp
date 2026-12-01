@@ -31,6 +31,9 @@ def database():
             id TEXT PRIMARY KEY, started TEXT, source TEXT, discovered INTEGER, failed INTEGER DEFAULT 0)""")
         db.execute("""CREATE TABLE IF NOT EXISTS check_results (
             run TEXT, store_id INTEGER, result TEXT, PRIMARY KEY(run,store_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS preview_refs (
+            ref TEXT PRIMARY KEY, store INTEGER, name TEXT, product_id INTEGER, sku TEXT, cents INTEGER, observed TEXT)""")
+        db.execute("CREATE TABLE IF NOT EXISTS quick_stops (id TEXT PRIMARY KEY)")
         yield db
 
 
