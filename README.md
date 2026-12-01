@@ -95,3 +95,334 @@ find_target_coffee 在原店及两圈共 13 个坐标查询附近门店，按门
 定时检查使用同一搜索流程。完成后 collect_target_alerts 取出当天新增的达标结果，按上海自然日和门店去重。日程在使用者自己的 Codex 中配置；查询仅执行结算预览。
 
 问“啡比今天查过了吗？”可以按上海日期查看目标查价记录，区分手动与定时、失败与尚未完成，列出发现门店数、核价数和达标数。记录从此版本开始积累。每次目标查价同时报告全部已核价门店中的最低价和未发现取餐限制门店中的最低价；门店名称及官方标签用于判断，校区、园区等仅作为通行待确认线索。
+
+## MCP 工具参考
+
+以下 JSON 可直接作为 MCP 客户端调用对应工具时的 `arguments`。门店对象需包含 `deptId`、`deptName`、`latitude`、`longitude`。日期按上海时间理解；金额默认单位为元，带 `cents` 的字段单位为分。示例订单号、扫描 ID 请替换为自己的实际值。
+
+### 偏好与常用地点
+
+#### `set_preferences`
+
+替换默认饮品、门店和口味。省略门店或口味会清空对应偏好。
+
+完整替换本地偏好，返回保存后的对象。taste 用于商品搜索，options 的键和值对应官方规格。只传 store_id 能按店选品；按默认门店扩圈需要带坐标的 default_store。两种门店参数同时传入时 ID 必须一致。
+
+参数：`coffee`（必填）、`store_id`（可省略）、`taste`（默认 ""）、`default_store`（可省略）、`options`（可省略）
+
+```json
+{
+  "coffee": "标准美式",
+  "taste": "冰 不另外加糖 无奶",
+  "default_store": {
+    "deptId": 602825,
+    "deptName": "上海迪美购物中心店",
+    "latitude": 31.227806,
+    "longitude": 121.473382
+  },
+  "options": {
+    "温度": "冰",
+    "糖": "不另外加糖",
+    "奶": "无奶"
+  }
+}
+```
+
+#### `get_favorite_coffee`
+
+读取个人默认饮品、门店和口味。
+
+返回当前饮品、口味及已保存的门店和规格。首次使用时返回空对象。
+
+参数：无。
+
+```json
+{}
+```
+
+#### `update_coffee_options`
+
+永久修改指定口味字段，例如 {"温度":"热"}，保留门店及其他偏好。
+
+先在默认门店验证合并后的规格，再保存并返回完整偏好。会保留未指定的口味；只想临时换口味时用比价工具的 temporary_options。
+
+参数：`options`（必填）
+
+```json
+{
+  "options": {
+    "温度": "热"
+  }
+}
+```
+
+#### `save_place`
+
+保存或更新命名地点的基准门店，例如公司、家。
+
+将完整门店对象绑定到名称，返回 name 和 store。再次保存同名地点会更新它；之后可在比价时传 place。
+
+参数：`name`（必填）、`store`（必填）
+
+```json
+{
+  "name": "公司",
+  "store": {
+    "deptId": 602825,
+    "deptName": "上海迪美购物中心店",
+    "latitude": 31.227806,
+    "longitude": 121.473382
+  }
+}
+```
+
+#### `list_places`
+
+查看已保存的地点及其基准门店。
+
+返回以地点名称为键的对象，值为完整门店对象。没有地点时返回空对象。
+
+参数：无。
+
+```json
+{}
+```
+
+### 门店、选品与比价
+
+#### `compare_nearby_stores`
+
+按坐标查询附近门店，保留瑞幸返回的字段和排序供比较。
+
+实时查询指定坐标附近的门店，保留官方响应、顺序及营业字段。从结果取 deptId、deptName、latitude 和 longitude 可构造基准门店。
+
+参数：`latitude`（必填）、`longitude`（必填）
+
+```json
+{
+  "latitude": 31.2304,
+  "longitude": 121.4737
+}
+```
+
+#### `prepare_daily_coffee`
+
+按偏好补全门店和口味，向瑞幸查询匹配商品供用户选择。
+
+饮品和门店可分别覆盖默认值。返回 request（发往上游的查询参数）及 products（候选商品）。适合先核对当地菜单上的商品名称。
+
+参数：`coffee`（可省略）、`store_id`（可省略）
+
+```json
+{
+  "coffee": "标准美式",
+  "store_id": 602825
+}
+```
+
+#### `set_comparison_policy`
+
+保存默认换店规则，完整替换距离与价差门槛；省略距离表示不限。
+
+完整保存日常换店规则，返回半径和门槛。距离按直线米数，价差按人民币元。只在原店有报价时比较换店节省额。空参数会恢复不限距离、价差为零。
+
+参数：`radius_m`（可省略）、`min_saving_yuan`（默认 0）
+
+```json
+{
+  "radius_m": 500,
+  "min_saving_yuan": 2
+}
+```
+
+#### `find_cheapest_coffee`
+
+传饮品名、经纬度，比较最近 limit 家门店同一商品规格的实时预估价（人民币元）。“比一下”可无参数调用：省略坐标优先使用已保存坐标的默认门店，其次使用最近订单门店，可用 base_store 指定原店；省略饮品取收藏。也可只传 quotes。open_only 仅选已确认营业门店；radius_m 为直线距离；min_saving_yuan 为换店门槛；place 选命名地点；price_type=checkout 逐店预览并按结算金额排序。
+
+日常比价。位置可用命名地点 place、完整基准门店 base_store 或成对经纬度，三种方式择一；省略则用默认门店或最近导入订单的门店。limit 为 1–8。open_only 只查确认营业的门店；temporary_options 临时覆盖规格；radius_m、min_saving_yuan 临时覆盖换店规则。estimate 按搜索预估价排序，checkout 逐店预览。结果含门店、距离、有效报价数、推荐标记或失败原因。另可单独传非空 quotes 数组，例如 [{"label":"A 店","payable_cents":990}]，仅对已有报价按分排序。
+
+参数：`quotes`（可省略）、`coffee`（可省略）、`latitude`（可省略）、`longitude`（可省略）、`base_store`（可省略）、`temporary_options`（可省略）、`place`（可省略）、`open_only`（默认 false）、`radius_m`（可省略）、`min_saving_yuan`（可省略）、`price_type`（默认 "estimate"）、`limit`（默认 3）
+
+```json
+{
+  "place": "公司",
+  "open_only": true,
+  "price_type": "checkout",
+  "limit": 3
+}
+```
+
+#### `preview_coffee`
+
+预览指定门店一杯咖啡的结算金额和优惠。默认使用收藏，临时口味只影响本次。
+
+按门店与饮品查一杯的结算预览，缺省读取收藏。返回 store_id、product、sku、checkout；checkout.discountPrice 为接口返回的预览金额。口味覆盖只作用于本次调用。
+
+参数：`store_id`（可省略）、`coffee`（可省略）、`temporary_options`（可省略）
+
+```json
+{
+  "temporary_options": {
+    "温度": "热"
+  }
+}
+```
+
+#### `preview_cheapest_coffee`
+
+实时比价后直接预览最低报价门店的一杯咖啡。同价优先原店，返回预估价和结算价。
+
+先比搜索预估价，选中最低报价的门店和 SKU，再对这一杯请求结算预览，同价优先原店。返回 comparison、选中门店、预估价和结算预览；没有有效报价时 preview 为 null。要比较每家结算金额，请用 find_cheapest_coffee 的 checkout 模式。
+
+参数：`coffee`（可省略）、`base_store`（可省略）、`temporary_options`（可省略）、`limit`（默认 3）
+
+```json
+{
+  "limit": 3
+}
+```
+
+### 目标查价与提醒
+
+#### `set_target_policy`
+
+独立保存「找找9.9」的半径和目标价；日常比价规则不变。
+
+保存独立的目标价规则。半径支持 1–20000 米，金额非负，最多两位小数。返回保存后的规则；日常换店门槛由 set_comparison_policy 管理。
+
+参数：`radius_m`（默认 5000）、`target_yuan`（默认 "9.90"）
+
+```json
+{
+  "radius_m": 5000,
+  "target_yuan": 9.9
+}
+```
+
+#### `find_target_coffee`
+
+「找找9.9」按默认饮品规格多点查目标结算价。继续用 scan_id 和 next_offset 逐批调用，直到 next_offset 为空。
+
+从默认门店及常喝规格开始，对 13 个采样点返回的门店按 ID 去重，并按距原店的直线距离过滤。每页最多核价 6 家；等于目标价也算达标。首次可临时传 radius_m、target_yuan；定时任务用 source=scheduled。返回 stores、matched、coverage、累计 summary 和 next_offset。续查只需传同一次的 scan_id 与返回的 next_offset；为 null 时结束。扫描游标有效期约 24 小时。
+
+参数：`radius_m`（可省略）、`target_yuan`（可省略）、`scan_id`（可省略）、`offset`（默认 0）、`source`（默认 "manual"）
+
+```json
+{}
+```
+
+#### `get_check_history`
+
+啡比今天查过了吗？返回上海日期内目标查价的手动和定时记录、进度、达标数及两类最低价。
+
+按上海日期查询从此功能启用后开始记录的检查。返回每次的来源、开始时间、完成状态、发现数、已核价数、达标数和两种最低报价（全部门店、未发现取餐限制的门店）。仅看到校区或园区字样时会标记通行待确认。
+
+参数：`day`（可省略）
+
+```json
+{
+  "day": "2026-12-01"
+}
+```
+
+#### `collect_target_alerts`
+
+定时任务在全部分页完成后取出达标提醒；同一门店在上海时间同一天最多返回一次。
+
+在查完全部分页后调用。取出当天新增的达标门店及核价时间，同时写入提醒去重记录，同一门店在上海时间同一天最多返回一次。空数组表示没有新的达标提醒；调试查看命中时可直接读搜索页的 matched。
+
+参数：`scan_id`（必填）
+
+```json
+{
+  "scan_id": "替换成此次搜索返回的 scan_id"
+}
+```
+
+### 订单、记账与价格历史
+
+#### `import_order`
+
+按瑞幸订单号导入下单时间和门店；详情缺少坐标时可传查询到的同 ID 门店。
+
+查询官方订单详情，按订单号保存下单时间和门店。缺少坐标时可用 store 补充同 ID 门店。返回 store、ordered_at；重复导入更新该记录。实付记账另用 record_expense。
+
+参数：`order_id`（必填）、`store`（可省略）
+
+```json
+{
+  "order_id": "替换成真实订单号"
+}
+```
+
+#### `get_recent_store`
+
+按下单时间读取最近一次已导入订单的门店。
+
+按实际下单时间返回最近一笔已导入订单的完整门店对象。还没有导入记录时返回错误提示。
+
+参数：无。
+
+```json
+{}
+```
+
+#### `record_expense`
+
+手动登记实付人民币金额，以订单号去重。
+
+手工记录付款日期和实付金额，单位为分，必须非负。相同订单号、日期及金额可重复调用；同号金额或日期冲突时报错。返回订单号和实付分数。
+
+参数：`order_id`（必填）、`paid_on`（必填）、`paid_cents`（必填）
+
+```json
+{
+  "order_id": "示例订单-A123",
+  "paid_on": "2026-12-01",
+  "paid_cents": 990
+}
+```
+
+#### `get_monthly_expense`
+
+按 YYYY-MM 查询本地登记的订单数量和实付总额。
+
+汇总本地已登记的付款记录，返回 month、orders、total_cents、currency。月份格式 YYYY-MM；没有记录时数量和金额均为零。
+
+参数：`month`（必填）
+
+```json
+{
+  "month": "2026-12"
+}
+```
+
+#### `get_price_history`
+
+查询本地历史报价。默认本周（上海时间），含首尾日。按门店、SKU 和报价类型分别返回最低价及样本数。
+
+按上海日期查询本地报价，含起止日。默认结束日为今天，起始日为结束日所在周的周一。可按门店、SKU 或完整商品名过滤。observations 是逐笔样本，summaries 按门店、SKU 和价格类型列出最低价与样本数。
+
+参数：`start`（可省略）、`end`（可省略）、`store_id`（可省略）、`sku`（可省略）、`product`（可省略）
+
+```json
+{
+  "start": "2026-12-01",
+  "end": "2026-12-07",
+  "store_id": 602825
+}
+```
+
+#### `compare_price_history`
+
+查询当前基准门店同 SKU 价格，对比过去 30 个上海自然日（不含今天）的每日均价。
+
+实时查询当前默认门店或命名地点的饮品价格，再和过去 30 个自然日的同店、同 SKU、同价格类型记录比较。返回当前金额、有样本的天数、历史日均价及价差；没有历史时均价和价差为 null。
+
+参数：`price_type`（默认 "estimate"）、`place`（可省略）、`coffee`（可省略）
+
+```json
+{
+  "price_type": "estimate"
+}
+```
