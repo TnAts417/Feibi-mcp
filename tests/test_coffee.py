@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import server
+from storage import Store
 
 
 class CoffeeTest(unittest.IsolatedAsyncioTestCase):
@@ -13,10 +14,10 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
         env = patch.dict(os.environ, COFFEE_DATA_DIR=tmp.name)
         env.start()
         self.addCleanup(env.stop)
-        mock = patch("server.upstream", side_effect=self.remote)
+        mock = patch("pricing.upstream", side_effect=self.remote)
         self.api = mock.start()
         self.addCleanup(mock.stop)
-        self.store = server.Store(deptId=1, deptName="原店", latitude=22, longitude=113)
+        self.store = Store(deptId=1, deptName="原店", latitude=22, longitude=113)
         server.set_preferences("美式", default_store=self.store, options={"温度": "冰"})
 
     async def remote(self, name, args):

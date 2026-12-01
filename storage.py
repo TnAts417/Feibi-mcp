@@ -1,0 +1,120 @@
+import json
+import os
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+from pydantic import BaseModel, Field
+from luckin import upstream
+
+
+@contextmanager
+def database():
+    folder = Path(os.getenv("COFFEE_DATA_DIR") or Path(__file__).resolve().parent / "data")
+    folder.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(folder / "coffee.db")) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS orders (ref TEXT PRIMARY KEY, day TEXT, cents INTEGER)")
+        db.execute('CREATE TABLE IF NOT EXISTS imported_orders (ref TEXT PRIMARY KEY, ordered REAL NOT NULL, shop TEXT NOT NULL)')
+        yield db
+
+
+class Store(BaseModel):
+    deptId: int = Field(gt=0)
+    deptName: str
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+
+def set_preferences(coffee: str, store_id: Optional[int] = None, taste: str = "", default_store: Optional[Store] = None,
+                    options: Optional[dict[str, str]] = None) -> dict:
+    """替换默认饮品、门店和口味。省略门店或口味会清空对应偏好。"""
+    if not coffee.strip():
+        raise ValueError("请输入饮品名")
+    prefs = dict(coffee=coffee.strip(), store_id=store_id, taste=taste.strip())
+    if options:
+        prefs["options"] = options
+    if default_store:
+        if store_id is not None and store_id != default_store.deptId:
+            raise ValueError("门店 ID 不一致")
+        prefs.update(store_id=default_store.deptId, default_store=default_store.model_dump())
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (json.dumps(prefs),))
+    return prefs
+
+
+def get_favorite_coffee() -> dict:
+    """读取个人默认饮品、门店和口味。"""
+    with database() as db:
+        row = db.execute("SELECT data FROM settings WHERE id=1").fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+async def import_order(order_id: str, store: Optional[Store] = None) -> dict:
+    """按瑞幸订单号导入下单时间和门店；详情缺少坐标时可传查询到的同 ID 门店。"""
+    ref = order_id.strip()
+    if not ref:
+        raise ValueError("请输入订单号")
+    result = await upstream("queryOrderDetailInfo", {"orderId": ref})
+    if isinstance(result, list) and result:
+        result = json.loads(result[0]["text"])
+    if not isinstance(result, dict) or result.get("code") != 0:
+        raise ValueError("订单详情查询失败，请核对订单号")
+    data = result.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("订单详情缺少订单字段")
+    order = data.get("orderInfo") or data
+    shop = order.get("deptInfo") or data.get("deptInfo") or order.get("shopInfo") or order
+    dept = shop.get("deptId") or order.get("deptId")
+    if store and str(store.deptId) != str(dept):
+        raise ValueError("补充门店与订单门店 ID 不符")
+    if store is None:
+        try:
+            store = Store.model_validate(shop)
+        except ValueError:
+            raise ValueError(f"请补充订单门店 {dept} 的名称和经纬度") from None
+    raw = order.get("orderTime") or order.get("createTime") or order.get("orderCreateTime")
+    try:
+        if str(raw).isdigit():
+            ts = int(raw)
+            moment = datetime.fromtimestamp(ts / 1000 if ts >= 10**12 else ts, timezone.utc)
+        else:
+            moment = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone(timedelta(hours=8)))
+    except (ValueError, OSError, OverflowError):
+        raise ValueError("订单详情缺少可识别的下单时间") from None
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO imported_orders VALUES (?,?,?)",
+                   (ref, moment.timestamp(), store.model_dump_json()))
+    return dict(store=store.model_dump(), ordered_at=moment.isoformat())
+
+
+def get_recent_store() -> dict:
+    """按下单时间读取最近一次已导入订单的门店。"""
+    with database() as db:
+        row = db.execute("SELECT shop FROM imported_orders ORDER BY ordered DESC, ref DESC LIMIT 1").fetchone()
+    if not row:
+        raise ValueError("请先提供订单号导入订单，或传入基准门店 base_store")
+    return json.loads(row[0])
+
+
+def record_expense(order_id: str, paid_on: date, paid_cents: int = Field(ge=0)) -> dict:
+    """手动登记实付人民币金额，以订单号去重。"""
+    ref = order_id.strip()
+    if not ref:
+        raise ValueError("订单号不能为空")
+    values = (ref, paid_on.isoformat(), paid_cents)
+    with database() as db:
+        db.execute("INSERT OR IGNORE INTO orders VALUES (?, ?, ?)", values)
+        if db.execute("SELECT * FROM orders WHERE ref=?", (ref,)).fetchone() != values:
+            raise ValueError("同一订单号已有不同记录")
+    return dict(order_id=ref, paid_cents=paid_cents)
+
+
+def get_monthly_expense(month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")) -> dict:
+    """按 YYYY-MM 查询本地登记的订单数量和实付总额。"""
+    with database() as db:
+        count, total = db.execute("SELECT COUNT(*), COALESCE(SUM(cents),0) FROM orders WHERE substr(day,1,7)=?", (month,)).fetchone()
+    return dict(month=month, orders=count, total_cents=total, currency="CNY")
