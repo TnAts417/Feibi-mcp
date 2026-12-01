@@ -1,4 +1,4 @@
-# 个人咖啡 MCP Proxy
+# 啡比 · feibi-mcp
 
 本地服务使用 MCP stdio 接收工具调用，通过 Streamable HTTP 调用瑞幸的门店和商品查询。个人偏好和手工登记的消费存在项目目录的 data/coffee.db。设置 COFFEE_DATA_DIR 可指定数据目录。
 
@@ -7,9 +7,9 @@
 当前工作区已创建 Python 虚拟环境。将以下配置加入 Codex 的 config.toml，重新加载 MCP 服务。门店和商品查询优先使用环境变量 LUCKIN_MCP_TOKEN，缺省时从 Codex 配置中的 my-coffee 读取同一瑞幸地址的 Authorization 请求头。本地收藏、比价和记账可直接使用。
 
 ```toml
-[mcp_servers.personal_coffee]
-command = 'D:\Personal-coffee-MCP\.venv\Scripts\python.exe'
-args = ['D:\Personal-coffee-MCP\server.py']
+[mcp_servers.feibi-mcp]
+command = 'D:\feibi-mcp\.venv\Scripts\python.exe'
+args = ['D:\feibi-mcp\server.py']
 env_vars = ["LUCKIN_MCP_TOKEN"]
 ```
 
@@ -21,6 +21,8 @@ python -m venv .venv
 ```
 
 ## 试用
+
+- 「啡比，比一下。」按默认饮品、门店和换店规则查询实时预估价。
 
 - “把默认咖啡设为生椰拿铁，口味少冰。”使用 set_preferences。可以再用 compare_nearby_stores 查询坐标附近的门店，把选中的真实门店 ID 连同饮品和口味一起保存。
 - “我收藏的咖啡是什么？”使用 get_favorite_coffee。

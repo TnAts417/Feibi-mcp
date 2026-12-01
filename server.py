@@ -6,7 +6,7 @@ from pricing import compare_price_history, preview_cheapest_coffee, find_cheapes
 from storage import (list_places, save_place, set_comparison_policy, get_price_history, get_favorite_coffee, get_monthly_expense, get_recent_store,
                      import_order, record_expense, set_preferences)
 
-app = FastMCP("personal-coffee")
+app = FastMCP("feibi-mcp", instructions="你叫啡比。用户说「啡比，比一下」时，调用 find_cheapest_coffee，使用已保存的偏好和换店规则。")
 
 
 async def prepare_daily_coffee(coffee: Optional[str] = None, store_id: Optional[int] = None) -> dict:
