@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 import os
 import json
 from pathlib import Path
@@ -23,14 +25,30 @@ def authorization():
     raise ValueError("请配置 my-coffee 的瑞幸鉴权或 LUCKIN_MCP_TOKEN")
 
 
-async def upstream(name, arguments):
+_session = ContextVar("luckin_session", default=None)
+
+
+@asynccontextmanager
+async def reuse_connection():
     async with streamablehttp_client(URL, headers={"Authorization": authorization()}) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            result = await session.call_tool(name, arguments)
-            if result.isError:
-                raise ValueError(f"瑞幸工具 {name} 返回错误：{result.content}")
-            return result.structuredContent or [item.model_dump(mode="json") for item in result.content]
+            token = _session.set(session)
+            try:
+                yield
+            finally:
+                _session.reset(token)
+
+
+async def upstream(name, arguments):
+    session = _session.get()
+    if session is None:
+        async with reuse_connection():
+            return await upstream(name, arguments)
+    result = await session.call_tool(name, arguments)
+    if result.isError:
+        raise ValueError(f"瑞幸工具 {name} 查询失败")
+    return result.structuredContent or [item.model_dump(mode="json") for item in result.content]
 
 
 def rows(payload):

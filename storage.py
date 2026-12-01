@@ -23,6 +23,10 @@ def database():
         db.execute("CREATE INDEX IF NOT EXISTS prices_by_time ON price_history(observed)")
         db.execute("CREATE TABLE IF NOT EXISTS places (name TEXT PRIMARY KEY, shop TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS comparison_policy (id INTEGER PRIMARY KEY, radius INTEGER, saving REAL)")
+        db.execute("CREATE TABLE IF NOT EXISTS target_settings (id INTEGER PRIMARY KEY, policy TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS target_scans (id TEXT PRIMARY KEY, created INTEGER, state TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS target_hits (scan_id TEXT, store_id INTEGER, quote TEXT, PRIMARY KEY(scan_id,store_id))")
+        db.execute("CREATE TABLE IF NOT EXISTS target_alerts (day TEXT,store_id INTEGER,PRIMARY KEY(day,store_id))")
         yield db
 
 

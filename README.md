@@ -85,3 +85,11 @@ Codex 通过 stdio 调用啡比，啡比通过 Streamable HTTP 查询瑞幸。�
 ```
 
 瑞幸远程 MCP 接入地址参考 [luckin-mcp-proxy 项目说明](https://github.com/wyhAcc/luckin-mcp-proxy)。
+
+## 找找 9.9
+
+“比一下”沿用日常换店规则。“找找 9.9”使用单独的目标价规则，初始值为 5 公里、单杯结算预览价 ≤ ¥9.90。用 set_target_policy 保存长期调整，或传入一次性半径和目标价。
+
+find_target_coffee 在原店及两圈共 13 个坐标查询附近门店，按门店 ID 去重、按距原店直线距离筛选。搜索固定候选列表和 SKU，每页最多核价 6 家，继续传 scan_id 和 next_offset 直到查完。按页汇总达标门店、已核价数、未核价数及最低价。返回抽样点失败情况与最远发现距离；两圈之间仍可能有未被上游返回的门店。
+
+定时检查使用同一搜索流程。完成后 collect_target_alerts 取出当天新增的达标结果，按上海自然日和门店去重。日程在使用者自己的 Codex 中配置；查询仅执行结算预览。
