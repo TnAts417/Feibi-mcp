@@ -80,4 +80,4 @@ def navigation(shop):
         return {}
     name = shop["deptName"]
     query = urlencode({"position": f"{lon},{lat}", "name": name, "src": "feibi-mcp"})
-    return dict(address=shop.get("address"), map_url="https://uri.amap.com/marker?" + query)
+    return dict(route_point=dict(name=name, longitude=lon, latitude=lat), address=shop.get("address"), map_url="https://uri.amap.com/marker?" + query)

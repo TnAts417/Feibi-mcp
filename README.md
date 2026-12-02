@@ -62,7 +62,7 @@ python -m venv .venv
 [mcp_servers.feibi-mcp]
 command = 'D:\feibi-mcp\.venv\Scripts\python.exe'
 args = ['D:\feibi-mcp\server.py']
-env_vars = ["LUCKIN_MCP_TOKEN"]
+env_vars = ["LUCKIN_MCP_TOKEN", "AMAP_MAPS_API_KEY"]
 ```
 
 实时查询需要瑞幸令牌。啡比优先读取环境变量 `LUCKIN_MCP_TOKEN`，也支持复用 Codex 中指向同一瑞幸服务地址的 `my-coffee` 配置里的 Authorization 请求头。首次使用时，告诉啡比常去的门店和饮品，随后就能直接说“比一下”。
@@ -468,3 +468,13 @@ find_target_coffee 在原店及两圈共 13 个坐标查询附近门店，按门
 ```
 
 有官方券名时列出名称；只有券码时显示“券名未知”及数量。历史明细只保存券名与数量，不保存券码。价格到 ¥9.90 本身不能证明使用了某一张特定券。`recheck_coupon` 的返回也包含同样的 `discount_comparison`。
+
+#### `walking_route` · 步行去取咖啡
+
+“从公司走到推荐的瑞幸，要多久、怎么走？”起点和终点各传一个包含 name、longitude、latitude 的高德坐标对象。比价结果的 route_point 可以直接作终点。起点需由用户提供，或使用用户明确指定的已保存地点。返回高德规划步行距离（米）、预计分钟、逐段指引和步行导航链接；换店筛选仍按直线距离。
+
+```json
+{"origin":{"name":"前海桂湾酒店店","longitude":113.898512,"latitude":22.527789},"destination":{"name":"卓越前海INTOWN店","longitude":113.898336,"latitude":22.529249}}
+```
+
+按[高德官方 MCP 接入说明](https://lbs.amap.com/api/mcp-server/gettingstarted)申请有调用权限的 Key，通过客户端环境变量 AMAP_MAPS_API_KEY 提供，并在 Codex 的 env_vars 中允许传递。重新加载服务后生效。缺少 Key 或上游未返回路线时，仅提供带起终点的高德步行导航链接，不估算步数或距离。

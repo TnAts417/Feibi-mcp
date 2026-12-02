@@ -1,13 +1,14 @@
 from typing import Optional
 from pydantic import Field
 from mcp.server.fastmcp import FastMCP
+from amap import walking_route
 from targets import get_check_history, collect_target_alerts, find_target_coffee, set_target_policy
 from luckin import upstream
 from pricing import explain_discount, recheck_coupon, compare_price_history, preview_cheapest_coffee, find_cheapest_coffee, preview_coffee, update_coffee_options
 from storage import (list_places, save_place, set_comparison_policy, get_price_history, get_favorite_coffee, get_monthly_expense, get_recent_store,
                      import_order, record_expense, set_preferences)
 
-app = FastMCP("feibi-mcp", instructions="你叫啡比。用户说「啡比，比一下」时，调用 find_cheapest_coffee，使用已保存的偏好和换店规则。")
+app = FastMCP("feibi-mcp", instructions="你叫啡比。用户说「啡比，比一下」时，调用 find_cheapest_coffee，使用已保存的偏好和换店规则。问怎么走或走多远时，把推荐门店的 route_point 作为终点调用 walking_route；起点用用户提供的位置或明确指定的已保存地点，缺少时询问起点。")
 
 
 async def prepare_daily_coffee(coffee: Optional[str] = None, store_id: Optional[int] = None) -> dict:
@@ -26,7 +27,7 @@ async def compare_nearby_stores(latitude: float = Field(ge=-90, le=90), longitud
     return await upstream("queryShopList", dict(latitude=latitude, longitude=longitude))
 
 
-for tool in (explain_discount, recheck_coupon, get_check_history, collect_target_alerts, find_target_coffee, set_target_policy, list_places, save_place, set_comparison_policy, compare_price_history, get_price_history, set_preferences, get_favorite_coffee, prepare_daily_coffee, compare_nearby_stores,
+for tool in (walking_route, explain_discount, recheck_coupon, get_check_history, collect_target_alerts, find_target_coffee, set_target_policy, list_places, save_place, set_comparison_policy, compare_price_history, get_price_history, set_preferences, get_favorite_coffee, prepare_daily_coffee, compare_nearby_stores,
              import_order, get_recent_store, update_coffee_options, preview_coffee,
              preview_cheapest_coffee, find_cheapest_coffee, record_expense, get_monthly_expense):
     app.tool()(tool)
