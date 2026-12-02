@@ -171,7 +171,29 @@ async def search_page(radius_m, target_yuan, scan_id, offset, run_id=None, mode=
                 return dict(**shop, reason=str(exc))
             except Exception:
                 return dict(**shop, reason="未取得有效结算预览")
-    batch = await asyncio.gather(*(quote(s) for s in state["shops"][offset:offset+BATCH]))
+    shops = state["shops"][offset:offset+BATCH]
+    # Replaying a completed page must not consume another retry or change a recorded quote.
+    with database() as db:
+        cached = {sid: json.loads(raw) for sid,raw in db.execute(
+            "SELECT store_id,result FROM check_results WHERE run=?", (scan_id,))}
+    batch = []
+    retry_queue = []
+    for shop in shops:
+        sid = shop["store_id"]
+        if sid in cached:
+            batch.append(cached[sid])
+            continue
+        result = await quote(shop)
+        if ("reason" in result and shop.get("pickup_access") == "未发现取餐限制"
+                and shop.get("status") == "营业中" and state.get("sku")):
+            retry_queue.append((len(batch), shop, result["reason"]))
+        batch.append(result)
+    for index, shop, initial_reason in retry_queue:
+        result = await quote(shop)
+        result["retry"] = dict(initial_reason=initial_reason,
+                               outcome="补查成功" if "checkout_yuan" in result else "仍未核价",
+                               at=datetime.now(SHANGHAI).isoformat(timespec="seconds"))
+        batch[index] = result
     valid = [s for s in batch if "checkout_yuan" in s]
     hits = [s for s in valid if s["meets_target"]]
     # 只允许根据本次真实核价结果生成提醒。
@@ -244,7 +266,21 @@ def run_summary(scan_id):
         results = [json.loads(r[0]) for r in db.execute("SELECT result FROM check_results WHERE run=?", (scan_id,))]
     quotes = sorted((r for r in results if "checkout_yuan" in r),key=lambda r:(r["checkout_yuan"],r["distance_m"]))
     unrestricted = [r for r in quotes if r.get("pickup_access") == "未发现取餐限制"]
-    return dict(scan_id=scan_id, started=started, source=source,
+    groups = {"取餐受限": [], "通行待确认": [], "已打烊或暂停营业": [], "其余未核价": []}
+    retries = []
+    for row in sorted(results, key=lambda item: item["distance_m"]):
+        access = row.get("pickup_access")
+        if access == "明确限制":
+            groups["取餐受限"].append(row)
+        elif access == "通行待确认":
+            groups["通行待确认"].append(row)
+        elif row.get("status", "未知") not in ("营业中", "未知"):
+            groups["已打烊或暂停营业"].append(row)
+        elif "checkout_yuan" not in row:
+            groups["其余未核价"].append(row)
+        if row.get("retry"):
+            retries.append(row)
+    return dict(scan_id=scan_id, started=started, source=source, store_groups=groups, retries=retries,
                 status="快查命中" if stopped else "完成" if total is not None and total==len(results) else ("失败" if failed else "尚未完成"),
                 discovered=total, checked=len(results), quoted=len(quotes), hits=sum(r["meets_target"] for r in quotes),
                 lowest=next(iter(quotes),None), lowest_without_known_restriction=next(iter(unrestricted),None))
