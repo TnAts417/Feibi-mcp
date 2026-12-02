@@ -39,7 +39,7 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
         hot, missing = await server.find_cheapest_coffee(temporary_options={"温度": "热"})
         self.assertEqual((hot["store_id"], hot["sku"], hot["quoted_stores"]), (1, "HOT", 1))
         self.assertEqual(missing["reason"], "缺少有效预估价")
-        cold, _ = await server.find_cheapest_coffee()
+        cold, _ = await server.find_cheapest_coffee(price_type="estimate")
         self.assertEqual(cold["sku"], "ICE")
 
     async def test_preview(self):
@@ -129,3 +129,23 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
             db.execute("DELETE FROM preview_discounts WHERE ref=?",(old["preview_ref"],))
         result=await pricing.explain_discount(after_ref=new["preview_ref"])
         self.assertIsNone(result["change_yuan"]["discount_yuan"])
+
+    async def test_daily_stops_at_origin_or_compares_checkout(self):
+        from storage import set_comparison_policy
+        set_comparison_policy(500,2)
+        base_price = 9.9
+        async def remote(name,args):
+            if name=="queryShopList":
+                return dict(code=0,data=[dict(deptId=i,deptName=str(i),distance=i/10,workStatus="营业中")
+                                         for i in (1,2)])
+            if name=="previewOrder":
+                return dict(code=0,data=dict(discountPrice=base_price if args["deptId"]==1 else 9))
+            return await self.remote(name,args)
+        self.api.side_effect=remote
+        row, = await server.find_cheapest_coffee()
+        self.assertEqual(row["decision"],"原店已达目标价")
+        self.assertEqual(row["checked_stores"],1)
+        self.assertEqual(self.api.await_count,3)
+        base_price=12.45
+        chosen,original=await server.find_cheapest_coffee()
+        self.assertEqual((chosen["store_id"],chosen["difference_yuan"],original["store_id"]),(2,-3.45,1))

@@ -158,10 +158,21 @@ async def find_cheapest_coffee(
     open_only: bool = False,
     radius_m: Annotated[Optional[int], Field(ge=0)] = None,
     min_saving_yuan: Annotated[Optional[float], Field(ge=0, allow_inf_nan=False)] = None,
-    price_type: Literal["estimate", "checkout"] = "estimate",
-    limit: Annotated[int, Field(ge=1, le=8)] = 3,
+    price_type: Optional[Literal["estimate", "checkout"]] = None,
+    limit: Annotated[Optional[int], Field(ge=1, le=8)] = None,
 ) -> list[dict]:
-    """传饮品名、经纬度，比较最近 limit 家门店同一商品规格的实时预估价（人民币元）。“比一下”可无参数调用：省略坐标优先使用已保存坐标的默认门店，其次使用最近订单门店，可用 base_store 指定原店；省略饮品取收藏。也可只传 quotes。open_only 仅选已确认营业门店；radius_m 为直线距离；min_saving_yuan 为换店门槛；place 选命名地点；price_type=checkout 逐店预览并按结算金额排序。"""
+    """传饮品名、经纬度，比较最近 limit 家门店同一商品规格的实时预估价（人民币元）。裸调用“比一下”优先预览原店，达到目标价即返回。用户明确问有没有更便宜时传 price_type=checkout 比较多店：省略坐标优先使用已保存坐标的默认门店，其次使用最近订单门店，可用 base_store 指定原店；省略饮品取收藏。也可只传 quotes。open_only 仅选已确认营业门店；radius_m 为直线距离；min_saving_yuan 为换店门槛；place 选命名地点；price_type=checkout 逐店预览并按结算金额排序。"""
+    daily = not open_only and all(value is None for value in (
+        quotes, coffee, latitude, longitude, base_store, temporary_options, place,
+        radius_m, min_saving_yuan, price_type, limit))
+    price_type = price_type or ("checkout" if daily else "estimate")
+    limit = limit or 3
+    target_yuan = None
+    if daily:
+        with database() as db:
+            policy = db.execute("SELECT policy FROM target_settings WHERE id=1").fetchone()
+        target_yuan = Decimal(str(json.loads(policy[0])["target_yuan"])) if policy else Decimal("9.90")
+        open_only = True
     if place is not None:
         saved = list_places().get(place.strip())
         if not saved or base_store:
@@ -208,6 +219,10 @@ async def find_cheapest_coffee(
         attempted += 1
         entry = dict(**navigation(shop), **pickup_access(shop["deptName"], shop.get("deptTags")), store_id=store, store=shop["deptName"], distance_km=shop["distance"],
                      work_status=status, closes_at=shop.get("workTimeEnd"), closing_soon=closing_soon(shop, now))
+        if daily and entry["pickup_access"] != "未发现取餐限制":
+            skipped.append(dict(**entry, reason=entry["pickup_access"]))
+            attempted -= 1
+            continue
         try:
             product = await match_drink(store, coffee, options, target)
             entry.update(product_id=product["productId"], product=product["productName"], sku=product["skuCode"])
@@ -220,7 +235,19 @@ async def find_cheapest_coffee(
             if "estimate_yuan" not in entry and price_type == "estimate":
                 raise MatchError("缺少有效预估价")
             target = variant(product)
+            if price_type == "checkout":
+                try:
+                    preview = await preview_sku(store, entry["product"], entry["product_id"], entry["sku"])
+                    amount = Decimal(str(preview["checkout"].get("discountPrice")))
+                    if not amount.is_finite() or amount < 0:
+                        raise ValueError()
+                    entry.update(checkout_yuan=float(amount), preview_ref=preview.get("preview_ref"))
+                except Exception:
+                    raise MatchError("未取得有效结算预览价")
             ranked.append(entry)
+            if daily and original and amount <= target_yuan:
+                entry["decision"] = "原店已达目标价"
+                break
         except MatchError as exc:
             skipped.append(dict(**entry, reason=str(exc)))
         except InvalidOperation:
@@ -233,19 +260,6 @@ async def find_cheapest_coffee(
     key = "estimate_yuan"
     if price_type == "checkout":
         key = "checkout_yuan"
-        confirmed = []
-        for row in ranked:
-            try:
-                preview = await preview_sku(row["store_id"], row["product"], row["product_id"], row["sku"])
-                row["preview_ref"] = preview.get("preview_ref")
-                amount = Decimal(str(preview["checkout"].get("discountPrice")))
-                if not amount.is_finite() or amount < 0:
-                    raise ValueError()
-                row[key] = float(amount)
-                confirmed.append(row)
-            except Exception:
-                skipped.append(dict(**row, reason="未取得有效结算预览价"))
-        ranked = confirmed
     if base_store:
         baseline = next((x[key] for x in ranked if x["store_id"] == base_store.deptId), None)
         for entry in ranked + skipped:
@@ -261,6 +275,14 @@ async def find_cheapest_coffee(
         if original_quote and round(original_quote[key] - best[key], 2) < min_saving_yuan:
             best = original_quote
         best.update(recommended=True, min_saving_yuan=min_saving_yuan, radius_m=radius_m)
+    if daily and ranked:
+        chosen = next(r for r in ranked if r.get("recommended"))
+        chosen.setdefault("decision", "留在原店" if chosen.get("is_base_store") else "推荐附近门店")
+        chosen["target_yuan"] = float(target_yuan)
+        if chosen.get("preview_ref"):
+            chosen["discount_comparison"] = await explain_discount(after_ref=chosen["preview_ref"])
+        original = next((r for r in ranked + skipped if r.get("is_base_store")), None)
+        return [chosen, original] if original and original is not chosen else [chosen]
     return ranked + skipped
 
     
