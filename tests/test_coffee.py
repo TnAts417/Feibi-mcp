@@ -109,3 +109,23 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
         after=await server.recheck_coupon(first["preview_ref"])
         self.assertEqual((after["before_yuan"],after["now_yuan"],after["saved_yuan"]),(9,8.5,.5))
         self.assertIsNone(after["coupon_name"])
+
+    async def test_discount_comparison(self):
+        import pricing
+        from storage import database
+        self.api.side_effect=[
+            dict(code=0,data=dict(totalInitialPrice=15,privilegeMoney=2.55,discountPrice=12.45,couponName="会员券")),
+            dict(code=0,data=dict(totalInitialPrice=15,privilegeMoney=5.1,discountPrice=9.9,couponCodeList=["private-code"]))]
+        old=await pricing.preview_sku(1,"美式",7,"ICE")
+        new=await pricing.preview_sku(1,"美式",7,"ICE")
+        with database() as db:
+            db.execute("UPDATE preview_refs SET observed='2020-01-01T10:00:00+00:00' WHERE ref=?",(old["preview_ref"],))
+        result=await pricing.explain_discount(after_ref=new["preview_ref"])
+        self.assertEqual(result["before"]["coupon_names"],["会员券"])
+        self.assertEqual(result["after"]["coupon_status"],"券名未知")
+        self.assertNotIn("private-code",str(result))
+        self.assertEqual(result["change_yuan"],dict(original_yuan=0,discount_yuan=2.55,checkout_yuan=-2.55))
+        with database() as db:
+            db.execute("DELETE FROM preview_discounts WHERE ref=?",(old["preview_ref"],))
+        result=await pricing.explain_discount(after_ref=new["preview_ref"])
+        self.assertIsNone(result["change_yuan"]["discount_yuan"])

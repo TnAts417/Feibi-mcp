@@ -34,6 +34,7 @@ def database():
         db.execute("""CREATE TABLE IF NOT EXISTS preview_refs (
             ref TEXT PRIMARY KEY, store INTEGER, name TEXT, product_id INTEGER, sku TEXT, cents INTEGER, observed TEXT)""")
         db.execute("CREATE TABLE IF NOT EXISTS quick_stops (id TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE IF NOT EXISTS preview_discounts (ref TEXT PRIMARY KEY, details TEXT NOT NULL)")
         yield db
 
 

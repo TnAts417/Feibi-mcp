@@ -92,6 +92,25 @@ async def preview_coffee(store_id: Optional[int] = None, coffee: Optional[str] =
     return await preview_sku(store, product["productName"], product["productId"], product["skuCode"])
 
 
+def discount_details(checkout):
+    names = []
+    def read_names(value):
+        if isinstance(value, dict):
+            name = value.get("couponName")
+            if isinstance(name,str) and name.strip() and name.strip() not in names:
+                names.append(name.strip())
+            for child in value.values():
+                read_names(child)
+        elif isinstance(value,list):
+            for child in value:
+                read_names(child)
+    read_names(checkout)
+    codes = checkout.get("couponCodeList") or []
+    return dict(original_yuan=checkout.get("totalInitialPrice"), discount_yuan=checkout.get("privilegeMoney"),
+                coupon_names=names, coupon_count=len(codes),
+                coupon_status="已返回券名" if names else ("券名未知" if codes else "未提供券信息"))
+
+
 async def preview_sku(store, name, product_id, sku):
     item = dict(amount=1, productId=product_id, skuCode=sku)
     reply = await upstream("previewOrder", dict(deptId=store, productList=[item]))
@@ -112,6 +131,7 @@ async def preview_sku(store, name, product_id, sku):
             with database() as db:
                 db.execute("INSERT INTO preview_refs VALUES (?,?,?,?,?,?,?)",
                            (ref,store,name,product_id,sku,int(round(amount*100)),datetime.now(timezone.utc).isoformat()))
+                db.execute("INSERT INTO preview_discounts VALUES (?,?)",(ref,json.dumps(discount_details(checkout))))
             save_prices([dict(store_id=store, product=name, sku=sku, estimate_yuan=float(amount))], "checkout")
     return dict(preview_ref=ref,store_id=store, product=name, sku=sku, checkout=reply["data"])
 
@@ -304,6 +324,43 @@ async def recheck_coupon(preview_ref: str) -> dict:
         raise ValueError("未取得有效结算价")
     current = Decimal(str(result["checkout"]["discountPrice"]))
     before = Decimal(cents)/100
-    return dict(store_id=store, product=name, sku=sku, before_at=observed, before_yuan=float(before),
+    comparison = await explain_discount(preview_ref,result["preview_ref"])
+    return dict(discount_comparison=comparison, store_id=store, product=name, sku=sku, before_at=observed, before_yuan=float(before),
                 now_yuan=float(current), saved_yuan=float(before-current), meets_9_9=current<=Decimal("9.90"),
                 coupon_name=result["checkout"].get("couponName"), preview_ref=result["preview_ref"])
+
+    
+def read_discount_snapshot(db, ref):
+    row = db.execute("""SELECT p.store,p.sku,p.cents,p.observed,d.details FROM preview_refs p
+                        LEFT JOIN preview_discounts d ON p.ref=d.ref WHERE p.ref=?""",(ref,)).fetchone()
+    if not row:
+        raise ValueError("无效的预览引用")
+    store,sku,cents,observed,details = row
+    info = json.loads(details) if details else dict(original_yuan=None,discount_yuan=None,
+                    coupon_names=[],coupon_count=None,coupon_status="历史预览未记录券信息")
+    return dict(store_id=store,sku=sku,checkout_yuan=cents/100,observed=observed,**info)
+
+
+async def explain_discount(before_ref: Optional[str] = None, after_ref: Optional[str] = None) -> dict:
+    """今天为什么便宜了？默认预览常喝饮品并比较同店同 SKU 最近一个更早上海日期的预览，也可指定两次预览引用。"""
+    if not after_ref:
+        after_ref = (await preview_coffee()).get("preview_ref")
+    with database() as db:
+        after = read_discount_snapshot(db, after_ref)
+        if before_ref is None:
+            row = db.execute("""SELECT ref FROM preview_refs WHERE store=? AND sku=?
+                AND date(observed,'+8 hours') < date(?,'+8 hours') ORDER BY observed DESC LIMIT 1""",
+                (after["store_id"],after["sku"],after["observed"])).fetchone()
+            if not row:
+                return dict(after=after,before=None,reason="尚无同店同款更早日期的预览")
+            before_ref = row[0]
+        before = read_discount_snapshot(db,before_ref)
+    if (before["store_id"],before["sku"]) != (after["store_id"],after["sku"]):
+        raise ValueError("两次预览必须来自同一门店、同一 SKU")
+    if before_ref == after_ref or before["observed"] > after["observed"]:
+        raise ValueError("请按先后顺序提供两次不同的预览")
+    changes = {}
+    for key in ("original_yuan","discount_yuan","checkout_yuan"):
+        a,b = before[key],after[key]
+        changes[key] = float(Decimal(str(b))-Decimal(str(a))) if a is not None and b is not None else None
+    return dict(before=before,after=after,change_yuan=changes)
