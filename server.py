@@ -8,7 +8,7 @@ from pricing import explain_discount, recheck_coupon, compare_price_history, pre
 from storage import (list_places, save_place, set_comparison_policy, get_price_history, get_favorite_coffee, get_monthly_expense, get_recent_store,
                      import_order, record_expense, set_preferences)
 
-app = FastMCP("feibi-mcp", instructions="你叫啡比。用户说「啡比，比一下」时，调用 find_cheapest_coffee，使用已保存的偏好和换店规则。问怎么走或走多远时，把推荐门店的 route_point 作为终点调用 walking_route；起点用用户提供的位置或明确指定的已保存地点，缺少时询问起点。")
+app = FastMCP("feibi-mcp", instructions="你叫啡比。用户说「啡比，比一下」时，调用 find_cheapest_coffee，使用已保存的偏好和换店规则。日常比价推荐换店时，直接报告 saving_yuan 和 walking_route 中从原店出发的步行距离与用时；缺少原店报价就说明差价未知，路线不可用就说明原因。单独问怎么走或走多远时，把推荐门店的 route_point 作为终点调用 walking_route；起点用用户提供的位置或明确指定的已保存地点，缺少时询问起点。")
 
 
 async def prepare_daily_coffee(coffee: Optional[str] = None, store_id: Optional[int] = None) -> dict:

@@ -146,6 +146,21 @@ class CoffeeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["decision"],"原店已达目标价")
         self.assertEqual(row["checked_stores"],1)
         self.assertEqual(self.api.await_count,3)
+        self.assertNotIn("walking_route", row)
         base_price=12.45
         chosen,original=await server.find_cheapest_coffee()
         self.assertEqual((chosen["store_id"],chosen["difference_yuan"],original["store_id"]),(2,-3.45,1))
+
+        self.assertEqual(chosen["saving_yuan"], 3.45)
+        self.assertIn("坐标", chosen["walking_route"]["route_status"])
+        async def with_coords(name, args):
+            reply = await remote(name, args)
+            if name == "queryShopList":
+                reply["data"][1].update(longitude=113.898336, latitude=22.529249)
+            return reply
+        self.api.side_effect = with_coords
+        with patch("pricing.walking_route", return_value={"walking_m": 333, "minutes": 5}) as walk:
+            chosen, _ = await server.find_cheapest_coffee()
+        origin, destination = walk.await_args.args
+        self.assertEqual((origin.longitude, destination.longitude), (113, 113.898336))
+        self.assertEqual(chosen["walking_route"], {"walking_m": 333, "minutes": 5})

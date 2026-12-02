@@ -1,4 +1,6 @@
+import asyncio
 import json
+from amap import RoutePoint, walking_route
 from datetime import datetime, timedelta, timezone
 from statistics import mean
 from typing import Literal
@@ -278,6 +280,20 @@ async def find_cheapest_coffee(
     if daily and ranked:
         chosen = next(r for r in ranked if r.get("recommended"))
         chosen.setdefault("decision", "留在原店" if chosen.get("is_base_store") else "推荐附近门店")
+        if not chosen.get("is_base_store"):
+            difference = chosen["difference_yuan"]
+            chosen["saving_yuan"] = -difference if difference is not None else None
+            try:
+                origin = RoutePoint.model_validate(navigation(base_store.model_dump())["route_point"])
+                destination = RoutePoint.model_validate(chosen.get("route_point"))
+            except (KeyError, ValueError):
+                route = {"route_status": "门店坐标不完整，无法规划步行路线"}
+            else:
+                try:
+                    route = await asyncio.wait_for(walking_route(origin, destination), timeout=30)
+                except (TimeoutError, asyncio.TimeoutError):
+                    route = {"route_status": "步行路线查询超时"}
+            chosen["walking_route"] = route
         chosen["target_yuan"] = float(target_yuan)
         if chosen.get("preview_ref"):
             chosen["discount_comparison"] = await explain_discount(after_ref=chosen["preview_ref"])
